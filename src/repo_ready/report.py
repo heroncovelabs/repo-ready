@@ -1,0 +1,107 @@
+"""Report renderers and exit-code mapping."""
+
+from __future__ import annotations
+
+import json
+
+from .models import FAIL, WARN, Report
+
+EXIT_OK = 0
+EXIT_FINDINGS = 1
+EXIT_ERROR = 2
+
+FORMATS = ("text", "markdown", "json")
+
+
+def exit_code(report: Report) -> int:
+    """Map a report to an exit code: WARN or FAIL -> 1, otherwise 0.
+
+    Usage and runtime errors map to ``EXIT_ERROR`` (2) in the CLI.
+    """
+    return EXIT_FINDINGS if report.status in (WARN, FAIL) else EXIT_OK
+
+
+def render(report: Report, fmt: str) -> str:
+    if fmt == "text":
+        return render_text(report)
+    if fmt == "markdown":
+        return render_markdown(report)
+    if fmt == "json":
+        return render_json(report)
+    raise ValueError(f"unknown format: {fmt!r}")
+
+
+def render_json(report: Report) -> str:
+    return json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n"
+
+
+def _repeat_summary(report: Report) -> str:
+    repeat = report.repeat
+    if repeat is None:
+        return "not run"
+    return (
+        f"{repeat.command}: {repeat.passed}/{repeat.runs} passed, "
+        f"{repeat.failed} failed (flaky: {'yes' if repeat.flaky else 'no'})"
+    )
+
+
+def render_text(report: Report) -> str:
+    lines = [
+        f"repo-ready report (schema {report.schema_version})",
+        f"status: {report.status}",
+        "projects:" if report.projects else "projects: none",
+        *(f"  {project}" for project in report.projects),
+        "test commands:" if report.test_commands else "test commands: none",
+        *(f"  {command}" for command in report.test_commands),
+        "findings:" if report.findings else "findings: none",
+    ]
+    for finding in report.findings:
+        lines.append(f"  [{finding.severity}] {finding.id}: {finding.message}")
+        lines.extend(f"    evidence: {path}" for path in finding.evidence)
+    lines.append(f"repeat: {_repeat_summary(report)}")
+    if report.contract is None:
+        lines.append("contract: not emitted")
+    else:
+        lines.append("contract:")
+        lines.extend(f"  {key}: {value}" for key, value in sorted(report.contract.items()))
+    return "\n".join(lines) + "\n"
+
+
+def _bullets(items: tuple[str, ...]) -> list[str]:
+    return [f"- `{item}`" for item in items] if items else ["- none"]
+
+
+def render_markdown(report: Report) -> str:
+    lines = [
+        "# repo-ready report",
+        "",
+        f"- Schema version: `{report.schema_version}`",
+        f"- Status: **{report.status}**",
+        "",
+        "## Projects",
+        "",
+        *_bullets(report.projects),
+        "",
+        "## Test commands",
+        "",
+        *_bullets(report.test_commands),
+        "",
+        "## Findings",
+        "",
+    ]
+    if report.findings:
+        lines.append("| Severity | ID | Message | Evidence |")
+        lines.append("| --- | --- | --- | --- |")
+        for finding in report.findings:
+            evidence = ", ".join(f"`{path}`" for path in finding.evidence) or "-"
+            lines.append(
+                f"| {finding.severity} | `{finding.id}` | {finding.message} | {evidence} |"
+            )
+    else:
+        lines.append("- none")
+    lines += ["", "## Repeat", "", f"- {_repeat_summary(report)}", "", "## Contract", ""]
+    if report.contract is None:
+        lines.append("- not emitted")
+    else:
+        lines.extend(f"- {key}: `{value}`" for key, value in sorted(report.contract.items()))
+    return "\n".join(lines) + "\n"

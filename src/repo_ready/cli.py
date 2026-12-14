@@ -1,18 +1,29 @@
 """Command-line interface for repo-ready.
 
 Argument parsing and the default static check never import or execute code
-from the repository being checked.
+from the repository being checked. Only ``--repeat`` runs the single
+discovered test command, via ``repeat.run_repeat`` (never through a shell).
 """
 
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from . import __version__
-from .models import SKIP, Finding, Report
+from .contract import emit_contract as build_contract
+from .detect import detect
+from .discover import Discovery, discover
+from .locks import check_locks
+from .models import WARN, Finding, RepeatResult, Report
+from .repeat import run_repeat
 from .report import EXIT_ERROR, FORMATS, exit_code, render
+from .scan import scan_repository
+
+_PYTHON_NAMES = ("python", "python3")
 
 
 def _repeat_count(value: str) -> int:
@@ -32,7 +43,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
-    check = commands.add_parser("check", help="check the repository in the current directory")
+    check = commands.add_parser("check", help="check a repository (default: current directory)")
+    check.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        metavar="PATH",
+        help="repository root to check (default: current directory)",
+    )
     check.add_argument(
         "--repeat",
         type=_repeat_count,
@@ -53,17 +71,61 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_check(repeat: int | None, emit_contract: bool) -> Report:
-    """Run the static check. Detectors, the repeat runner and the contract
-    emitter are not implemented yet, so requesting them yields SKIP findings."""
-    findings = []
+def run_check(root: Path, repeat: int | None, emit_contract: bool) -> Report:
+    """Check ``root`` statically; run the test command only when ``repeat`` is set."""
+    detection = detect(root)
+    discovery = discover(root, detection)
+    lock_findings = check_locks(root)
+    scan_findings = scan_repository(root)
+    findings = [*detection.findings, *discovery.findings, *lock_findings, *scan_findings]
+
+    repeat_result = None
     if repeat is not None:
-        findings.append(
-            Finding("repeat.unavailable", SKIP, f"repeat runner not available; {repeat} runs skipped")
-        )
+        repeat_result, repeat_findings = _repeat(root, discovery, repeat)
+        findings += repeat_findings
+
+    contract = None
     if emit_contract:
-        findings.append(Finding("contract.unavailable", SKIP, "contract emitter not available"))
-    return Report(findings=tuple(findings))
+        contract, contract_findings = build_contract(
+            detection, discovery, lock_findings, scan_findings, repeat
+        )
+        findings += contract_findings
+
+    projects = (".",) if detection.python or detection.node else ()
+    return Report(
+        projects=projects,
+        test_commands=tuple(c.command for c in discovery.commands),
+        findings=tuple(findings),
+        repeat=repeat_result,
+        contract=contract,
+    )
+
+
+def _repeat(
+    root: Path, discovery: Discovery, runs: int
+) -> tuple[RepeatResult | None, tuple[Finding, ...]]:
+    """Run the single discovered test command ``runs`` times; never guess one."""
+    commands = discovery.commands
+    if len(commands) != 1:
+        reason = (
+            "no test command was discovered"
+            if not commands
+            else "multiple competing test commands were discovered: "
+            + "; ".join(c.command for c in commands)
+        )
+        evidence = tuple(path for c in commands for path in c.evidence)
+        message = f"repeat not run: {reason}; no command is guessed"
+        return None, (Finding("repeat.not_run", WARN, message, evidence),)
+
+    command = commands[0].command
+    argv = shlex.split(command)
+    if argv[0] in _PYTHON_NAMES:
+        argv[0] = sys.executable
+    result = run_repeat(argv, root, runs)
+    passed = sum(1 for code in result.exit_codes if code == 0)
+    # Report the discovered command, not argv, which may hold a host interpreter path.
+    summary = RepeatResult(command=command, runs=runs, passed=passed, failed=runs - passed)
+    return summary, result.findings
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -71,10 +133,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_ERROR
+    root = Path(args.path)
+    if not root.is_dir():
+        reason = "does not exist" if not root.exists() else "is not a directory"
+        print(f"repo-ready: error: path {args.path!r} {reason}", file=sys.stderr)
+        return EXIT_ERROR
     try:
-        report = run_check(args.repeat, args.emit_contract)
+        report = run_check(root, args.repeat, args.emit_contract)
         sys.stdout.write(render(report, args.format))
-    except Exception as exc:  # noqa: BLE001 - any utility failure maps to exit 2
+    except Exception as exc:  # noqa: BLE001 - any utility failure (e.g. RepeatStartError) maps to exit 2
         print(f"repo-ready: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     return exit_code(report)

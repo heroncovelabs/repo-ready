@@ -26,6 +26,10 @@ NPM_LOCK = "package-lock.json"
 LOCKFILE_MANAGERS = ((NPM_LOCK, "npm"), (PNPM_LOCK, "pnpm"))
 REQUIREMENTS_LOCK_GLOB = "requirements*.lock"
 TS_TEST_SUFFIXES = (".test.ts", ".spec.ts")
+GO_MOD = "go.mod"
+GO_SUM = "go.sum"
+CARGO_TOML = "Cargo.toml"
+CARGO_LOCK = "Cargo.lock"
 _SKIPPED_DIRS = frozenset({"node_modules"})
 
 
@@ -46,6 +50,8 @@ class Detection:
     findings: tuple[Finding, ...] = ()
     pyproject: dict[str, Any] | None = None
     package_json: dict[str, Any] | None = None
+    go: Classification | None = None
+    rust: Classification | None = None
 
 
 def load_pyproject(root: Path) -> tuple[dict[str, Any] | None, Finding | None]:
@@ -116,7 +122,21 @@ def detect(root: str | os.PathLike[str]) -> Detection:
         findings=tuple(sorted(findings, key=Finding.sort_key)),
         pyproject=pyproject,
         package_json=package_json,
+        go=_detect_manifest(root, "go", GO_MOD, GO_SUM),
+        rust=_detect_manifest(root, "rust", CARGO_TOML, CARGO_LOCK),
     )
+
+
+def _detect_manifest(
+    root: Path, name: str, manifest: str, lockfile: str
+) -> Classification | None:
+    """Classify ``name`` when the root ``manifest`` exists, citing ``lockfile`` if present."""
+    if not (root / manifest).is_file():
+        return None
+    evidence = [manifest]
+    if (root / lockfile).is_file():
+        evidence.append(lockfile)
+    return Classification(name, tuple(evidence))
 
 
 def _detect_python(root: Path) -> Classification | None:

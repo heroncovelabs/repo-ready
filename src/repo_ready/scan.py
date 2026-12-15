@@ -111,7 +111,11 @@ def scan_repository(root: str | os.PathLike[str]) -> tuple[Finding, ...]:
 
 
 def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
+    """Return the file text, or an empty string when it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _test_kind(rel: str) -> bool:
@@ -149,13 +153,18 @@ def _iter_test_files(root: Path):
             yield rel, path
 
 
+def _is_documentation_source(path: Path, root: Path) -> bool:
+    """Return True for an in-repo regular file that is not (a link to) ``.env``."""
+    return _is_inside_regular_file(path, root) and path.resolve().name != ".env"
+
+
 def _documented_env_names(root: Path) -> frozenset[str]:
     names: set[str] = set()
     for entry in sorted(root.iterdir()):
-        if entry.name.startswith("README") and _is_inside_regular_file(entry, root):
+        if entry.name.startswith("README") and _is_documentation_source(entry, root):
             names.update(IDENT_RE.findall(_read_text(entry)))
     example = root / ".env.example"
-    if _is_inside_regular_file(example, root):
+    if _is_documentation_source(example, root):
         for line in _read_text(example).splitlines():
             match = ENV_ASSIGN_RE.match(line)
             if match:
@@ -284,7 +293,10 @@ def _scan_js(text: str) -> Sites:
         for match in JS_ENV_DOT_RE.finditer(line):
             env.append((match.group(1), lineno))
         for match in JS_ENV_BRACKET_RE.finditer(line):
-            env.append((match.group(2), lineno))
+            if match.group(1) == "`" and "${" in match.group(2):
+                dynamic.append(lineno)
+            else:
+                env.append((match.group(2), lineno))
         if JS_ENV_DYNAMIC_RE.search(line):
             dynamic.append(lineno)
     return network, env, dynamic

@@ -54,11 +54,18 @@ _COMPARATORS = {
     ">": operator.gt,
 }
 _EXACT_NPM_VERSION_RE = re.compile(r"=?v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?")
+_GO_REQUIRE_RE = re.compile(r"require\b\s*(?P<rest>.*)")
+_GO_SUM_LINE_RE = re.compile(r"\S+ v\S+ h1:[A-Za-z0-9+/]+=*")
 
 
 def check_locks(root: Path | str, project: str = ".") -> tuple[Finding, ...]:
-    """Run the Python and Node lock checks for ``project`` inside ``root``."""
-    findings = check_python_locks(root, project) + check_node_locks(root, project)
+    """Run the Python, Node, Go and Rust lock checks for ``project`` inside ``root``."""
+    findings = (
+        check_python_locks(root, project)
+        + check_node_locks(root, project)
+        + check_go_lock(root, project)
+        + check_rust_lock(root, project)
+    )
     return tuple(sorted(findings, key=Finding.sort_key))
 
 
@@ -559,3 +566,84 @@ def _quoted(text: str, lineno: int) -> tuple[str, str]:
     if match is None:
         raise _UnsupportedYaml(f"line {lineno}: unsupported quoted scalar")
     return value, text[match.end():]
+
+
+# --- Go ---------------------------------------------------------------------
+
+
+def check_go_lock(root: Path | str, project: str = ".") -> tuple[Finding, ...]:
+    base, rel = _project(root, project)
+    if not (base / "go.mod").is_file():
+        return ()
+    manifest_rel, sum_rel = rel("go.mod"), rel("go.sum")
+    try:
+        requires = _go_requires(_read(base / "go.mod"))
+    except ValueError as exc:
+        return (Finding(MANIFEST_INVALID, WARN, f"{manifest_rel}: {exc}", (manifest_rel,)),)
+    if not (base / "go.sum").is_file():
+        if not requires:
+            return (Finding(LOCK_OK, PASS, "go.mod declares no requirements", (manifest_rel,)),)
+        message = f"no go.sum found although go.mod requires {len(requires)} module(s)"
+        return (Finding(LOCK_MISSING, FAIL, message, (manifest_rel,)),)
+
+    evidence = (manifest_rel, sum_rel)
+    try:
+        text = _read(base / "go.sum")
+    except ValueError as exc:
+        return (Finding(LOCK_INCONSISTENT, FAIL, f"{sum_rel}: {exc}", evidence),)
+    findings = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.strip() and not _GO_SUM_LINE_RE.fullmatch(line.strip()):
+            message = f"{sum_rel}:{lineno}: malformed go.sum line '{line.strip()}'"
+            findings.append(Finding(LOCK_INCONSISTENT, FAIL, message, evidence))
+    return _finish(findings, "go.sum is present and well-formed", evidence)
+
+
+def _go_requires(text: str) -> list[str]:
+    """Return the module paths of the ``require`` directives in a go.mod file."""
+    requires: list[str] = []
+    in_block = False
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("//", 1)[0].strip()
+        if in_block and line == ")":
+            in_block = False
+            continue
+        if in_block:
+            entry = line
+        else:
+            match = _GO_REQUIRE_RE.fullmatch(line)
+            if match is None:
+                continue
+            entry = match["rest"]
+            if entry == "(":
+                in_block = True
+                continue
+        if not entry or entry == "()":
+            continue
+        fields = entry.split()
+        if len(fields) != 2:
+            raise ValueError(f"line {lineno}: malformed require entry '{entry}'")
+        requires.append(fields[0])
+    if in_block:
+        raise ValueError("unterminated require block")
+    return requires
+
+
+# --- Rust -------------------------------------------------------------------
+
+
+def check_rust_lock(root: Path | str, project: str = ".") -> tuple[Finding, ...]:
+    base, rel = _project(root, project)
+    if not (base / "Cargo.toml").is_file():
+        return ()
+    manifest_rel, lock_rel = rel("Cargo.toml"), rel("Cargo.lock")
+    if not (base / "Cargo.lock").is_file():
+        message = "no Cargo.lock found for Rust project"
+        return (Finding(LOCK_MISSING, FAIL, message, (manifest_rel,)),)
+    evidence = (manifest_rel, lock_rel)
+    try:
+        tomllib.loads(_read(base / "Cargo.lock"))
+    except ValueError as exc:
+        message = f"{lock_rel}: malformed lock: {exc}"
+        return (Finding(LOCK_INCONSISTENT, FAIL, message, evidence),)
+    return (Finding(LOCK_OK, PASS, "Cargo.lock is present and valid TOML", evidence),)

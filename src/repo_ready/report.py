@@ -10,7 +10,10 @@ EXIT_OK = 0
 EXIT_FINDINGS = 1
 EXIT_ERROR = 2
 
-FORMATS = ("text", "markdown", "json")
+FORMATS = ("text", "markdown", "json", "sarif")
+
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+SARIF_LEVELS = {FAIL: "error", WARN: "warning"}
 
 
 def exit_code(report: Report) -> int:
@@ -28,11 +31,51 @@ def render(report: Report, fmt: str) -> str:
         return render_markdown(report)
     if fmt == "json":
         return render_json(report)
+    if fmt == "sarif":
+        return render_sarif(report)
     raise ValueError(f"unknown format: {fmt!r}")
 
 
 def render_json(report: Report) -> str:
     return json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n"
+
+
+def render_sarif(report: Report) -> str:
+    """Render the report as a SARIF 2.1.0 log (one rule per finding id)."""
+    rules: dict[str, dict[str, object]] = {}
+    results: list[dict[str, object]] = []
+    for finding in report.findings:
+        rules.setdefault(
+            finding.id,
+            {"id": finding.id, "name": finding.id, "shortDescription": {"text": finding.message}},
+        )
+        result: dict[str, object] = {
+            "ruleId": finding.id,
+            "level": SARIF_LEVELS.get(finding.severity, "note"),
+            "message": {"text": finding.message},
+        }
+        if finding.evidence:
+            result["locations"] = [
+                {"physicalLocation": {"artifactLocation": {"uri": path}}}
+                for path in finding.evidence
+            ]
+        results.append(result)
+    log = {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "repo-ready",
+                        "rules": [rules[key] for key in sorted(rules)],
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(log, indent=2, sort_keys=True) + "\n"
 
 
 def _repeat_summary(report: Report) -> str:

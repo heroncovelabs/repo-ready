@@ -8,6 +8,7 @@ discovered test command, via ``repeat.run_repeat`` (never through a shell).
 from __future__ import annotations
 
 import argparse
+import difflib
 import shlex
 import sys
 from collections.abc import Sequence
@@ -20,8 +21,9 @@ from .discover import Discovery, discover
 from .locks import check_locks
 from .models import WARN, Finding, RepeatResult, Report
 from .repeat import run_repeat
-from .report import EXIT_ERROR, FORMATS, exit_code, render
+from .report import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, FORMATS, exit_code, render
 from .scan import scan_repository
+from .skill import render_skill_manifest
 
 _PYTHON_NAMES = ("python", "python3")
 
@@ -67,6 +69,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--emit-contract",
         action="store_true",
         help="include a bounded verification contract in the report",
+    )
+    emit_skill = commands.add_parser(
+        "emit-skill", help="print the agent skill manifest (JSON-Schema tools)"
+    )
+    emit_skill.add_argument(
+        "--check",
+        metavar="PATH",
+        help="compare the manifest file at PATH with the generated one instead of printing",
     )
     return parser
 
@@ -128,11 +138,41 @@ def _repeat(
     return summary, result.findings
 
 
+def run_emit_skill(check: str | None) -> int:
+    """Print the skill manifest, or compare it with the file at ``check``."""
+    manifest = render_skill_manifest()
+    if check is None:
+        sys.stdout.write(manifest)
+        return EXIT_OK
+    try:
+        current = Path(check).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"repo-ready: error: cannot read skill manifest {check!r}: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if current == manifest:
+        return EXIT_OK
+    print(
+        f"repo-ready: skill manifest {check!r} is out of date; "
+        "regenerate it with 'repo-ready emit-skill'",
+        file=sys.stderr,
+    )
+    diff = difflib.unified_diff(
+        current.splitlines(keepends=True),
+        manifest.splitlines(keepends=True),
+        fromfile=check,
+        tofile="generated",
+    )
+    sys.stderr.writelines(diff)
+    return EXIT_FINDINGS
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_ERROR
+    if args.command == "emit-skill":
+        return run_emit_skill(args.check)
     root = Path(args.path)
     if not root.is_dir():
         reason = "does not exist" if not root.exists() else "is not a directory"

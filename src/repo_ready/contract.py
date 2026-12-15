@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .detect import PYPROJECT, Detection
+from .detect import CARGO_TOML, GO_MOD, PYPROJECT, Detection
 from .discover import Discovery
 from .locks import LOCK_MISSING, MANIFEST_INVALID
 from .models import FAIL, PASS, SCHEMA_VERSION, WARN, Finding
@@ -83,6 +83,10 @@ def _lock_files(detection: Detection, ecosystem: str) -> tuple[str, ...]:
         paths = [path for path in detection.python.evidence if path != PYPROJECT]
     elif ecosystem == "node" and detection.package_manager:
         paths = list(detection.package_manager.evidence)
+    elif ecosystem == "go" and detection.go:
+        paths = [path for path in detection.go.evidence if path != GO_MOD]
+    elif ecosystem == "rust" and detection.rust:
+        paths = [path for path in detection.rust.evidence if path != CARGO_TOML]
     else:
         paths = []
     return tuple(sorted(paths))

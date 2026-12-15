@@ -16,12 +16,19 @@ SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_LEVELS = {FAIL: "error", WARN: "warning"}
 
 
-def exit_code(report: Report) -> int:
-    """Map a report to an exit code: WARN or FAIL -> 1, otherwise 0.
+def exit_code(report: Report, fail_on: str = "warn") -> int:
+    """Map a report to an exit code: 1 at or above the ``fail_on`` severity, otherwise 0.
 
-    Usage and runtime errors map to ``EXIT_ERROR`` (2) in the CLI.
+    With ``fail_on="warn"`` (default) WARN or FAIL -> 1; with ``fail_on="fail"``
+    only FAIL -> 1. Usage and runtime errors map to ``EXIT_ERROR`` (2) in the CLI.
     """
-    return EXIT_FINDINGS if report.status in (WARN, FAIL) else EXIT_OK
+    if fail_on == "warn":
+        failing = (WARN, FAIL)
+    elif fail_on == "fail":
+        failing = (FAIL,)
+    else:
+        raise ValueError(f"unknown fail_on: {fail_on!r}")
+    return EXIT_FINDINGS if report.status in failing else EXIT_OK
 
 
 def render(report: Report, fmt: str) -> str:

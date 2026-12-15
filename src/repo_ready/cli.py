@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
+from .config import RepoReadyConfig, filter_findings, load_config
 from .contract import emit_contract as build_contract
 from .detect import detect
 from .discover import Discovery, discover
@@ -70,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="include a bounded verification contract in the report",
     )
+    check.add_argument(
+        "--no-config",
+        action="store_true",
+        help="ignore the repository's .repo-ready.json configuration file",
+    )
     emit_skill = commands.add_parser(
         "emit-skill", help="print the agent skill manifest (JSON-Schema tools)"
     )
@@ -81,8 +87,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_check(root: Path, repeat: int | None, emit_contract: bool) -> Report:
-    """Check ``root`` statically; run the test command only when ``repeat`` is set."""
+def _config(root: Path, use_config: bool) -> tuple[RepoReadyConfig, tuple[Finding, ...]]:
+    """Load ``.repo-ready.json`` from ``root``, or use the defaults without reading it."""
+    return load_config(root) if use_config else (RepoReadyConfig(), ())
+
+
+def run_check(
+    root: Path, repeat: int | None, emit_contract: bool, *, use_config: bool = True
+) -> Report:
+    """Check ``root`` statically; run the test command only when ``repeat`` is set.
+
+    With ``use_config``, findings are filtered by ``.repo-ready.json``; any
+    ``config.invalid`` findings are always reported.
+    """
+    config, config_findings = _config(root, use_config)
     detection = detect(root)
     discovery = discover(root, detection)
     lock_findings = check_locks(root)
@@ -105,7 +123,7 @@ def run_check(root: Path, repeat: int | None, emit_contract: bool) -> Report:
     return Report(
         projects=projects,
         test_commands=tuple(c.command for c in discovery.commands),
-        findings=tuple(findings),
+        findings=(*filter_findings(findings, config), *config_findings),
         repeat=repeat_result,
         contract=contract,
     )
@@ -179,9 +197,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"repo-ready: error: path {args.path!r} {reason}", file=sys.stderr)
         return EXIT_ERROR
     try:
-        report = run_check(root, args.repeat, args.emit_contract)
+        report = run_check(
+            root, args.repeat, args.emit_contract, use_config=not args.no_config
+        )
         sys.stdout.write(render(report, args.format))
     except Exception as exc:  # noqa: BLE001 - any utility failure (e.g. RepeatStartError) maps to exit 2
         print(f"repo-ready: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    return exit_code(report)
+    config, _ = _config(root, not args.no_config)
+    return exit_code(report, fail_on=config.fail_on)

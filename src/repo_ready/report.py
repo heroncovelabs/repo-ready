@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import json
 
-from .models import FAIL, WARN, Report
+from .models import FAIL, PASS, SKIP, WARN, Report
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
 EXIT_ERROR = 2
 
-FORMATS = ("text", "markdown", "json", "sarif")
+FORMATS = ("text", "markdown", "json", "sarif", "github")
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_LEVELS = {FAIL: "error", WARN: "warning"}
+GITHUB_LEVELS = {FAIL: "error", WARN: "warning", PASS: "notice", SKIP: "notice"}
 
 
 def exit_code(report: Report, fail_on: str = "warn") -> int:
@@ -40,6 +41,8 @@ def render(report: Report, fmt: str) -> str:
         return render_json(report)
     if fmt == "sarif":
         return render_sarif(report)
+    if fmt == "github":
+        return render_github(report)
     raise ValueError(f"unknown format: {fmt!r}")
 
 
@@ -83,6 +86,40 @@ def render_sarif(report: Report) -> str:
         ],
     }
     return json.dumps(log, indent=2, sort_keys=True) + "\n"
+
+
+def _escape_workflow_data(value: str) -> str:
+    """Escape a workflow command message per GitHub Actions rules."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_workflow_property(value: str) -> str:
+    """Escape a workflow command property value per GitHub Actions rules."""
+    return (
+        value.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def render_github(report: Report) -> str:
+    """Render the report as GitHub Actions workflow command annotations."""
+    lines: list[str] = []
+    for finding in report.findings:
+        level = GITHUB_LEVELS[finding.severity]
+        title = _escape_workflow_property(finding.id)
+        message = _escape_workflow_data(finding.message)
+        if finding.evidence:
+            for path in finding.evidence:
+                location = _escape_workflow_property(path)
+                lines.append(f"::{level} file={location},title={title}::{message}")
+        else:
+            lines.append(f"::{level} title={title}::{message}")
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
 
 
 def _repeat_summary(report: Report) -> str:

@@ -76,6 +76,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="ignore the repository's .repo-ready.json configuration file",
     )
+    check.add_argument(
+        "--fail-on",
+        choices=("warn", "fail"),
+        default=None,
+        help=(
+            "exit 1 on findings at this severity or above, overriding "
+            "fail_on from .repo-ready.json (default: config fail_on or warn)"
+        ),
+    )
     emit_skill = commands.add_parser(
         "emit-skill", help="print the agent skill manifest (JSON-Schema tools)"
     )
@@ -205,4 +214,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"repo-ready: error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     config, _ = _config(root, not args.no_config)
-    return exit_code(report, fail_on=config.fail_on)
+    fail_on = args.fail_on if args.fail_on is not None else config.fail_on
+    return exit_code(report, fail_on=fail_on)

@@ -1,0 +1,61 @@
+name: Bittensor / Developer Pain Point Report
+description: Report a recurring workflow, upgrade, or multi-subnet integration problem.
+title: "[Workflow] What went wrong?"
+labels: ["community-intake", "status:reported"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy & security notice:** Never paste private keys, mnemonics, API tokens, or raw private logs here.
+        You do not need to stake, hold tokens, or buy credits to report a problem or use these tools.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What were you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Repository, version, or environment
+      placeholder: "e.g. Finney spec 508, bittensor 9.x, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you work around it today?
+    validations:
+      required: true
+  - type: textarea
+    id: frequency
+    attributes:
+      label: How often does this happen, and what does it cost you?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What observable result would solve the problem?
+    validations:
+      required: true
+  - type: dropdown
+    id: tester
+    attributes:
+      label: Can you test a release or provide a sanitized reproduction?
+      options:
+        - "Yes — I can test a release and share feedback"
+        - "Yes — I can share a sanitized reproduction"
+        - "Not right now"
+    validations:
+      required: true
+  - type: input
+    id: links
+    attributes:
+      label: Related public issues, PRs, or docs (optional)

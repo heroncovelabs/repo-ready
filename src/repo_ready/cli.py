@@ -8,7 +8,9 @@ discovered test command, via ``repeat.run_repeat`` (never through a shell).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import difflib
+import json
 import shlex
 import sys
 from collections.abc import Sequence
@@ -21,12 +23,16 @@ from .detect import detect
 from .discover import Discovery, discover
 from .locks import check_locks
 from .models import WARN, Finding, RepeatResult, Report
+from .pr_comment import render_pr_comment
 from .repeat import run_repeat
-from .report import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, FORMATS, exit_code, render
+from .report import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, FORMATS, exit_code, render, render_text
 from .scan import scan_repository
 from .skill import render_skill_manifest
+from .workspaces import WorkspaceMember, discover_workspaces
 
 _PYTHON_NAMES = ("python", "python3")
+PR_COMMENT = "pr-comment"
+CHECK_FORMATS = (*FORMATS, PR_COMMENT)
 
 
 def _repeat_count(value: str) -> int:
@@ -62,9 +68,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument(
         "--format",
-        choices=FORMATS,
+        choices=CHECK_FORMATS,
         default="text",
         help="output format (default: text)",
+    )
+    check.add_argument(
+        "--changed-file",
+        action="append",
+        metavar="PATH",
+        help="scope --format pr-comment findings to this changed path (repeatable)",
+    )
+    check.add_argument(
+        "--workspaces",
+        action="store_true",
+        help="include discovered monorepo workspace members in json and text output",
     )
     check.add_argument(
         "--emit-contract",
@@ -156,6 +173,32 @@ def _repeat(
     return summary, result.findings
 
 
+def render_check(
+    report: Report,
+    fmt: str,
+    *,
+    changed_files: Sequence[str] | None = None,
+    workspaces: Sequence[WorkspaceMember] | None = None,
+) -> str:
+    """Render ``report`` in ``fmt``, adding ``workspaces`` to json and text output.
+
+    ``changed_files`` scopes the ``pr-comment`` format to those paths.
+    """
+    if fmt == PR_COMMENT:
+        return render_pr_comment(report.to_dict(), changed_paths=changed_files)
+    if workspaces is None or fmt not in ("json", "text"):
+        return render(report, fmt)
+    if fmt == "json":
+        data = report.to_dict()
+        data["workspaces"] = [dataclasses.asdict(member) for member in workspaces]
+        return json.dumps(data, indent=2, sort_keys=True) + "\n"
+    lines = ["workspaces:" if workspaces else "workspaces: none"]
+    lines.extend(
+        f"  [{member.ecosystem}] {member.name}: {member.root_relpath}" for member in workspaces
+    )
+    return render_text(report) + "\n".join(lines) + "\n"
+
+
 def run_emit_skill(check: str | None) -> int:
     """Print the skill manifest, or compare it with the file at ``check``."""
     manifest = render_skill_manifest()
@@ -191,6 +234,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_ERROR
     if args.command == "emit-skill":
         return run_emit_skill(args.check)
+    if args.changed_file is not None and args.format != PR_COMMENT:
+        print("repo-ready: error: --changed-file requires --format pr-comment", file=sys.stderr)
+        return EXIT_ERROR
     root = Path(args.path)
     if not root.is_dir():
         reason = "does not exist" if not root.exists() else "is not a directory"
@@ -200,7 +246,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_check(
             root, args.repeat, args.emit_contract, use_config=not args.no_config
         )
-        sys.stdout.write(render(report, args.format))
+        workspaces = discover_workspaces(root) if args.workspaces else None
+        sys.stdout.write(
+            render_check(
+                report, args.format, changed_files=args.changed_file, workspaces=workspaces
+            )
+        )
     except Exception as exc:  # noqa: BLE001 - any utility failure (e.g. RepeatStartError) maps to exit 2
         print(f"repo-ready: error: {exc}", file=sys.stderr)
         return EXIT_ERROR

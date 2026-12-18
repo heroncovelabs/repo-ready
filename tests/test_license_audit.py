@@ -6,7 +6,9 @@ from pathlib import Path
 
 from repo_ready.license_audit import (
     LicenseSummary,
+    audit_license_compliance,
     audit_repository_license,
+    detect_repo_license,
     detect_spdx_from_text,
     normalize_spdx,
 )
@@ -167,6 +169,89 @@ class TestAudit(AuditTestCase):
         summary = audit_repository_license(self.root)
         self.assertEqual(summary.license_files[0].spdx_id, None)
         self.assertIn("LICENSE: license text not recognized", summary.findings)
+
+
+class TestDetectRepoLicense(AuditTestCase):
+    def test_empty_repo(self) -> None:
+        info = detect_repo_license(self.root)
+        self.assertEqual(info["spdx_ids"], [])
+        self.assertEqual(info["license_files"], [])
+        self.assertIsNone(info["pyproject_id"])
+
+    def test_union_of_sources(self) -> None:
+        self.write("LICENSE", MIT_TEXT)
+        self.write("pyproject.toml", '[project]\nlicense = "MIT"\n')
+        self.write("package.json", json.dumps({"license": "Apache-2.0"}))
+        info = detect_repo_license(str(self.root))
+        self.assertEqual(info["spdx_ids"], ["Apache-2.0", "MIT"])
+        self.assertEqual(info["file_ids"], ["MIT"])
+        self.assertEqual(info["package_json_id"], "Apache-2.0")
+        self.assertEqual(info["license_files"], [{"relpath": "LICENSE", "spdx_id": "MIT"}])
+
+    def test_copying_file_detected_and_sorted(self) -> None:
+        self.write("COPYING", GPL_TEXT)
+        self.write("LICENSE.md", BSD_TEXT)
+        info = detect_repo_license(self.root)
+        self.assertEqual([f["relpath"] for f in info["license_files"]], ["COPYING", "LICENSE.md"])
+        self.assertEqual(info["spdx_ids"], ["BSD-3-Clause", "GPL-3.0"])
+
+    def test_copying_directory_ignored(self) -> None:
+        (self.root / "COPYING.d").mkdir()
+        self.assertEqual(detect_repo_license(self.root)["license_files"], [])
+
+
+class TestAuditLicenseCompliance(AuditTestCase):
+    def test_allowed_mit_is_ok(self) -> None:
+        self.write("LICENSE", MIT_TEXT)
+        result = audit_license_compliance(self.root)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["spdx_ids"], ["MIT"])
+        self.assertEqual(result["disallowed"], [])
+        self.assertFalse(result["missing"])
+        self.assertEqual(result["findings"], [])
+
+    def test_gpl_is_disallowed_by_default(self) -> None:
+        self.write("LICENSE", GPL_TEXT)
+        result = audit_license_compliance(self.root)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["disallowed"], ["GPL-3.0"])
+        self.assertIn("disallowed license: GPL-3.0", result["findings"])
+
+    def test_custom_allow_list_permits_gpl(self) -> None:
+        self.write("LICENSE", GPL_TEXT)
+        result = audit_license_compliance(self.root, allowed_spdx=("gpl-3.0",))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["disallowed"], [])
+
+    def test_empty_allow_list_disallows_everything(self) -> None:
+        self.write("LICENSE", MIT_TEXT)
+        result = audit_license_compliance(self.root, allowed_spdx=())
+        self.assertEqual(result["disallowed"], ["MIT"])
+
+    def test_missing_license_flagged(self) -> None:
+        result = audit_license_compliance(self.root)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["missing"])
+        self.assertIn("missing license: no supported SPDX id detected", result["findings"])
+        self.assertIn("missing license: no LICENSE file or license metadata", result["findings"])
+
+    def test_metadata_only_declared_is_not_missing(self) -> None:
+        self.write("package.json", json.dumps({"license": "MIT"}))
+        result = audit_license_compliance(self.root)
+        self.assertFalse(result["missing"])
+        self.assertEqual(result["spdx_ids"], ["MIT"])
+        self.assertIn("missing LICENSE file for declared license", result["findings"])
+
+    def test_findings_sorted_unique(self) -> None:
+        self.write("LICENSE", GPL_TEXT)
+        self.write("pyproject.toml", '[project]\nlicense = "WTFPL"\n')
+        result = audit_license_compliance(self.root)
+        self.assertEqual(result["findings"], sorted(set(result["findings"])))
+
+    def test_deterministic(self) -> None:
+        self.write("LICENSE", GPL_TEXT)
+        self.write("LICENSE-APACHE", APACHE_TEXT)
+        self.assertEqual(audit_license_compliance(self.root), audit_license_compliance(self.root))
 
 
 class TestDeterminismAndTypes(AuditTestCase):

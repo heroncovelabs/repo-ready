@@ -15,10 +15,14 @@ __all__ = [
     "SUPPORTED_IDS",
     "LicenseFile",
     "LicenseSummary",
+    "audit_license_compliance",
     "audit_repository_license",
+    "detect_repo_license",
     "detect_spdx_from_text",
     "normalize_spdx",
 ]
+
+DEFAULT_ALLOWED_SPDX: tuple[str, ...] = ("MIT", "Apache-2.0", "BSD-3-Clause")
 
 SUPPORTED_IDS: tuple[str, ...] = ("MIT", "Apache-2.0", "BSD-3-Clause", "GPL-3.0")
 
@@ -125,6 +129,16 @@ def _package_json_license(path: Path) -> tuple[str | None, bool]:
     return (value if isinstance(value, str) else None), True
 
 
+def _license_paths(root: Path) -> list[Path]:
+    """Return LICENSE*, LICENSE.md and COPYING* regular files, sorted by name."""
+    found: dict[str, Path] = {}
+    for pattern in ("LICENSE*", "COPYING*"):
+        for path in root.glob(pattern):
+            if path.is_file():
+                found[path.name] = path
+    return [found[name] for name in sorted(found)]
+
+
 def audit_repository_license(repo_root: Path) -> LicenseSummary:
     """Audit license files and metadata under ``repo_root``.
 
@@ -142,9 +156,7 @@ def audit_repository_license(repo_root: Path) -> LicenseSummary:
         return LicenseSummary(findings=("repository root is not a directory",))
 
     files: list[LicenseFile] = []
-    for path in sorted(root.glob("LICENSE*"), key=lambda p: p.name):
-        if not path.is_file():
-            continue
+    for path in _license_paths(root):
         text = _read_text(path)
         spdx = detect_spdx_from_text(text) if text is not None else None
         files.append(LicenseFile(relpath=path.name, spdx_id=spdx))
@@ -189,3 +201,73 @@ def audit_repository_license(repo_root: Path) -> LicenseSummary:
         package_json_id=package_json_id,
         findings=tuple(sorted(set(findings))),
     )
+
+
+def detect_repo_license(root: Path | str) -> dict:
+    """Detect SPDX ids declared or present under ``root``.
+
+    Inspects LICENSE*, COPYING* files plus pyproject.toml and package.json.
+
+    Returns:
+        A dict with sorted ``spdx_ids`` (union of all detected ids), the
+        per-source ids (``file_ids``, ``pyproject_id``, ``package_json_id``),
+        and ``license_files`` as a list of ``{"relpath", "spdx_id"}`` dicts.
+    """
+    summary = audit_repository_license(Path(root))
+    spdx_ids = sorted(
+        set(summary.file_ids)
+        | {i for i in (summary.pyproject_id, summary.package_json_id) if i is not None}
+    )
+    return {
+        "spdx_ids": spdx_ids,
+        "file_ids": list(summary.file_ids),
+        "pyproject_id": summary.pyproject_id,
+        "package_json_id": summary.package_json_id,
+        "license_files": [
+            {"relpath": f.relpath, "spdx_id": f.spdx_id} for f in summary.license_files
+        ],
+    }
+
+
+def audit_license_compliance(
+    root: Path | str,
+    *,
+    allowed_spdx: tuple[str, ...] | list[str] = DEFAULT_ALLOWED_SPDX,
+) -> dict:
+    """Audit repository licensing against an allow-list of SPDX ids.
+
+    Args:
+        root: Repository root directory.
+        allowed_spdx: SPDX ids that are permitted; matched case-insensitively.
+
+    Returns:
+        A dict with ``ok`` (bool), ``spdx_ids`` detected, ``disallowed``
+        detected ids not in the allow-list, ``missing`` (bool: no license
+        detected at all), and sorted unique ``findings`` strings.
+    """
+    allowed_canon: set[str] = set()
+    for value in allowed_spdx:
+        canon = normalize_spdx(value)
+        allowed_canon.add(canon if canon is not None else value.strip())
+
+    detected = detect_repo_license(root)
+    summary = audit_repository_license(Path(root))
+    findings: list[str] = list(summary.findings)
+
+    spdx_ids: list[str] = detected["spdx_ids"]
+    disallowed = sorted(i for i in spdx_ids if i not in allowed_canon)
+    for spdx in disallowed:
+        findings.append(f"disallowed license: {spdx}")
+
+    missing = not spdx_ids
+    if missing:
+        findings.append("missing license: no supported SPDX id detected")
+
+    unique_findings = tuple(sorted(set(findings)))
+    return {
+        "ok": not unique_findings,
+        "spdx_ids": spdx_ids,
+        "disallowed": disallowed,
+        "missing": missing,
+        "findings": list(unique_findings),
+    }

@@ -869,13 +869,13 @@ class TestTreeShape(ExportAuditTestCase):
         self.write_init("src/alpha", "__all__ = []\n")
         self.write_init("src/alpha/beta", "__all__ = []\n")
         self.write_init("src/alpha/beta/gamma", "__all__ = []\n")
-        self.write_init("src/Alpha", "__all__ = []\n")
+        self.write_init("src/a_top", "__all__ = []\n")
         self.write_init("src/alpha_extra", "__all__ = []\n")
         result = self.audit()
         self.assert_report(
             result,
             packages=[
-                expected_package("src/Alpha/__init__.py", has_all=True),
+                expected_package("src/a_top/__init__.py", has_all=True),
                 expected_package("src/alpha/__init__.py", has_all=True),
                 expected_package("src/alpha/beta/__init__.py", has_all=True),
                 expected_package("src/alpha/beta/gamma/__init__.py", has_all=True),

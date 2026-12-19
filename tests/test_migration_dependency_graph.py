@@ -8,7 +8,9 @@ from repo_ready.migration_dependency_graph import MigrationPlan, plan_migration,
 
 class TestAcyclicGraphs(unittest.TestCase):
     def test_empty_graph(self) -> None:
-        self.assertEqual(plan_migration({}), MigrationPlan(order=(), waves=(), cycles=(), blocked=()))
+        self.assertEqual(
+            plan_migration({}), MigrationPlan(order=(), waves=(), cycles=(), blocked=(), blocked_by={})
+        )
         self.assertTrue(plan_migration({}).is_acyclic)
 
     def test_chain_is_ordered_dependencies_first(self) -> None:
@@ -17,7 +19,12 @@ class TestAcyclicGraphs(unittest.TestCase):
         self.assertEqual(plan.waves, (("db",), ("service",), ("app",)))
         self.assertEqual(plan.cycles, ())
         self.assertEqual(plan.blocked, ())
+        self.assertEqual(plan.blocked_by, {})
         self.assertTrue(plan.is_acyclic)
+
+    def test_plan_is_hashable(self) -> None:
+        plan = plan_migration({"a": ["b"], "b": ["a"]})
+        self.assertEqual(hash(plan), hash(plan_migration({"b": ["a"], "a": ["b"]})))
 
     def test_diamond_groups_independent_tasks_into_one_wave(self) -> None:
         plan = plan_migration({"top": ["left", "right"], "left": ["base"], "right": ["base"]})
@@ -81,6 +88,28 @@ class TestCircularBlockers(unittest.TestCase):
         plan = plan_migration({"q": ["r"], "r": ["s"], "s": ["q"], "b": ["a"], "a": ["b"]})
         self.assertEqual(plan.cycles, (("a", "b"), ("q", "r", "s")))
         self.assertEqual(plan.blocked, ("a", "b", "q", "r", "s"))
+
+    def test_blocked_by_traces_each_blocked_module_to_its_cycles(self) -> None:
+        plan = plan_migration(
+            {"app": ["x", "p"], "x": ["y"], "y": ["x"], "p": ["q"], "q": ["p"], "tool": ["x"], "base": []}
+        )
+        self.assertEqual(
+            plan.blocked_by,
+            {
+                "app": (("p", "q"), ("x", "y")),
+                "p": (("p", "q"),),
+                "q": (("p", "q"),),
+                "tool": (("x", "y"),),
+                "x": (("x", "y"),),
+                "y": (("x", "y"),),
+            },
+        )
+        self.assertEqual(tuple(plan.blocked_by), plan.blocked)
+
+    def test_transitive_dependents_are_traced_to_the_cycle(self) -> None:
+        plan = plan_migration({"top": ["mid"], "mid": ["a"], "a": ["b"], "b": ["a"]})
+        self.assertEqual(plan.blocked_by["top"], (("a", "b"),))
+        self.assertEqual(plan.blocked_by["mid"], (("a", "b"),))
 
     def test_overlapping_loops_form_one_blocker(self) -> None:
         plan = plan_migration({"a": ["b"], "b": ["a", "c"], "c": ["a"]})

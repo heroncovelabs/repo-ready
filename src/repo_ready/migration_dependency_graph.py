@@ -14,7 +14,9 @@ The resulting ``MigrationPlan`` reports:
 - ``cycles``: circular migration blockers, each a strongly connected
   component of more than one module;
 - ``blocked``: modules that cannot be scheduled because they sit in a cycle
-  or depend, directly or transitively, on one.
+  or depend, directly or transitively, on one;
+- ``blocked_by``: each blocked module mapped to the cycles it is waiting on,
+  so a blocker can be traced back to the circular imports to break first.
 
 Ties are broken by module name and every tuple is sorted, so the plan depends
 only on the graph, never on mapping or iteration order.
@@ -27,7 +29,7 @@ from __future__ import annotations
 import heapq
 import os
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .dependency_graph import build_internal_import_graph
 
@@ -40,6 +42,7 @@ class MigrationPlan:
     waves: tuple[tuple[str, ...], ...]
     cycles: tuple[tuple[str, ...], ...]
     blocked: tuple[str, ...]
+    blocked_by: dict[str, tuple[tuple[str, ...], ...]] = field(hash=False)
 
     @property
     def is_acyclic(self) -> bool:
@@ -77,11 +80,13 @@ def plan_migration(imports: Mapping[str, Iterable[str]]) -> MigrationPlan:
     for module in order:
         waves[depth[module]].append(module)
 
+    cycles = _find_cycles(graph)
     return MigrationPlan(
         order=tuple(order),
         waves=tuple(tuple(sorted(wave)) for wave in waves),
-        cycles=_find_cycles(graph),
+        cycles=cycles,
         blocked=tuple(sorted(set(graph) - depth.keys())),
+        blocked_by=_blockers(cycles, dependents),
     )
 
 
@@ -113,6 +118,24 @@ def _check_name(name: object) -> None:
         raise TypeError("module names must be strings")
     if not name:
         raise ValueError("module names must be non-empty")
+
+
+def _blockers(
+    cycles: tuple[tuple[str, ...], ...], dependents: dict[str, set[str]]
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Map every module in or downstream of a cycle to the sorted cycles blocking it."""
+    found: dict[str, list[tuple[str, ...]]] = {}
+    for cycle in cycles:
+        reached = set(cycle)
+        frontier = list(cycle)
+        while frontier:
+            for dependent in dependents[frontier.pop()]:
+                if dependent not in reached:
+                    reached.add(dependent)
+                    frontier.append(dependent)
+        for module in reached:
+            found.setdefault(module, []).append(cycle)
+    return {module: tuple(found[module]) for module in sorted(found)}
 
 
 def _find_cycles(graph: dict[str, set[str]]) -> tuple[tuple[str, ...], ...]:

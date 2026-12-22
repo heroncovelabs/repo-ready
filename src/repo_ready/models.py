@@ -24,8 +24,11 @@ def repo_path(path: str) -> str:
 
     Raises ``ValueError`` for absolute paths or paths escaping the repository.
     """
+    if "\x00" in path:
+        raise ValueError(f"path must not contain NUL bytes: {path!r}")
     posix = PurePosixPath(path.replace("\\", "/"))
-    if posix.is_absolute() or PureWindowsPath(path).is_absolute():
+    windows = PureWindowsPath(path)
+    if posix.is_absolute() or windows.is_absolute() or windows.drive:
         raise ValueError(f"path must be repository-relative: {path!r}")
     if ".." in posix.parts:
         raise ValueError(f"path must stay inside the repository: {path!r}")
